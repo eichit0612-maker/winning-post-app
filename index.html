@@ -279,6 +279,7 @@ text.dlabel{fill:var(--ink);font-size:12.5px;font-weight:700}
 .ftbl td.nm{font-weight:700} .ftbl td.dim{color:var(--muted)}
 .ftbl tr.warn td.nm::after{content:" ●";color:var(--jp);font-size:10px}
 .ftbl tbody tr:hover td{background:var(--panel2)}
+.ftbl td.nm .dupmk{margin-left:6px;font-weight:400;font-size:10.5px;color:var(--jp)}
 .ftbl input[type=checkbox]{width:15px;height:15px}
 select.mini{font-family:inherit;font-size:11.5px;padding:2px 4px;border:1px solid var(--line);
   border-radius:3px;background:var(--panel);color:var(--ink)}
@@ -634,31 +635,85 @@ function resolvePerson(name, M){
 function build(raw){
   const d={}; for(const s of SHEETS) d[s.key]=parseCSV(raw[s.key]||'');
 
-  const horses=new Map();
-  const get=n=>{ const k=nm((n||'').trim()); if(!k) return null;
-    if(!horses.has(k)) horses.set(k,{name:k,children:[]}); return horses.get(k); };
+  // 同じ馬名が別の馬に使われることがある（年月が経てば名前は再利用できる）。
+  // シートのIDは馬ごとに固有なので、名前が重なる馬だけ「馬名#ID」を鍵にして分ける。
+  // 表示は従来どおり馬名のままで、鍵はリンクと突き合わせにだけ使う。
+  const idByName=new Map();
+  for(const [rows,st] of [[d.active,'現役'],[d.retired,'引退'],[d.broodmare,'繁殖'],[d.stallion,'種牡馬']])
+    for(const r of rows){
+      const n=nm((r['馬名']||'').trim()), id=String(r['ID']||'').trim();
+      if(!n||!id) continue;
+      if(!idByName.has(n)) idByName.set(n,[]);
+      const list=idByName.get(n);
+      if(!list.some(x=>x.id===id))
+        list.push({id, birth:+r['生年']||0, retire:+r['現役引退年']||0, status:st});
+    }
+  const DUP=new Set([...idByName].filter(([n,v])=>v.length>1).map(([n])=>n));
+  const keyFor=(name,id)=>DUP.has(name)&&id ? name+'#'+id : name;
 
-  for(const r of d.form){ const h=get(r['馬名']); if(!h) continue;
+  const horses=new Map();
+  // 同名の馬を名前だけで引くときに使う。生まれ年や走った年から絞り込む
+  const candidates=n=>DUP.has(n)?(idByName.get(n)||[]):null;
+
+  const horses_get=(name,id)=>{
+    const n=nm((name||'').trim()); if(!n) return null;
+    const k=keyFor(n,id);
+    if(!horses.has(k)) horses.set(k,{key:k,name:n,id:id||'',children:[]});
+    return horses.get(k);
+  };
+  const get=n=>horses_get(n,null);
+
+  for(const r of d.form){
+    // フォームの回答にはIDが無いので、同名のときは生年で選ぶ
+    const n=nm((r['馬名']||'').trim());
+    const cs=candidates(n);
+    const hit=cs&&cs.find(c=>c.birth&&c.birth===+r['生年']);
+    if(cs&&!hit) continue;                 // どの馬か決められないので使わない
+    const h=horses_get(r['馬名'], hit?hit.id:null); if(!h) continue;
     h.birth=h.birth||r['生年']; h.color=h.color||r['毛色']; h.sex=h.sex||r['性別'];
     h.sire=h.sire||r['父']; h.dam=h.dam||r['母'];
     h.trainer=h.trainer||r['調教師']; h.base=h.base||r['所属']; }
-  for(const r of d.active){ const h=get(r['馬名']); if(!h) continue;
+  for(const r of d.active){ const h=horses_get(r['馬名'],r['ID']); if(!h) continue;
     h.id=r['ID']; h.birth=r['生年']||h.birth; h.color=r['毛色']||h.color; h.sex=r['性別']||h.sex;
     h.sire=r['父']||h.sire; h.dam=r['母']||h.dam;
     h.trainer=r['調教師']||h.trainer; h.base=r['所属']||h.base; h.status='現役'; }
-  for(const r of d.retired){ const h=get(r['馬名']); if(!h) continue;
+  for(const r of d.retired){ const h=horses_get(r['馬名'],r['ID']); if(!h) continue;
     h.id=r['ID']; h.birth=r['生年']||h.birth; h.sex=r['性別']||h.sex;
     h.sire=r['父']||h.sire; h.dam=r['母']||h.dam;
     h.retireYear=r['現役引退年']; h.status='引退'; }
-  for(const r of d.broodmare){ const h=get(r['馬名']); if(!h) continue;
+  for(const r of d.broodmare){ const h=horses_get(r['馬名'],r['ID']); if(!h) continue;
     h.id=r['ID']; h.birth=r['生年']||h.birth; h.sex='牝';
     h.sire=r['父']||h.sire; h.dam=r['母']||h.dam;
     h.retireYear=h.retireYear||r['現役引退年']; h.status='繁殖'; }
-  for(const r of d.stallion){ const h=get(r['馬名']); if(!h) continue;
+  for(const r of d.stallion){ const h=horses_get(r['馬名'],r['ID']); if(!h) continue;
     h.id=r['ID']; h.birth=r['生年']||h.birth; h.sex='牡';
     h.sire=r['父']||h.sire; h.dam=r['母']||h.dam;
     h.retireYear=h.retireYear||r['現役引退年']; h.status='種牡馬'; }
-  for(const h of horses.values()) h.region = REGION_OF[h.base] || null;
+  for(const h of horses.values()){
+    h.region = REGION_OF[h.base] || null;
+    h.dupName = DUP.has(h.name);      // 同名の馬がいる。画面では生年を添えて区別する
+  }
+
+  /* 名前から鍵を決める。同名が無ければそのまま。
+     同名があるときは、走った年や生まれ年から矛盾しない馬を選ぶ。
+     1頭に絞れなければ null を返し、呼ぶ側はただの文字として扱う */
+  const ambiguous=[];
+  function resolveKey(rawName, opt){
+    const n=nm((rawName||'').trim()); if(!n) return null;
+    const cs=candidates(n);
+    if(!cs) return horses.has(n)?n:null;
+    let fit=cs;
+    if(opt&&opt.year){                      // その年に走れた馬だけ（2歳からデビュー）
+      const y=opt.year;
+      fit=fit.filter(c=>(!c.birth||y>=c.birth+2) && (!c.retire||y<=c.retire));
+    }
+    if(opt&&opt.before){                    // 親は子より前に生まれている
+      fit=fit.filter(c=>!c.birth||c.birth<opt.before);
+    }
+    if(fit.length===1) return keyFor(n,fit[0].id);
+    if(opt&&opt.note) ambiguous.push({name:n, note:opt.note, n:fit.length});
+    return null;
+  }
 
   // 騎手名・調教師名を実在の人名に置き換える
   const JMAP=buildPersonMap(d.jockeyM, d.jockeyMO);
@@ -674,21 +729,29 @@ function build(raw){
     h.trainerGame=p.game; h.trainer=p.disp; noteMeta(trainerMeta,p);
   }
 
-  // 産駒
+  // 産駒。親が同名のときは、子より前に生まれている馬を選ぶ
   for(const h of horses.values()){
-    for(const p of [h.sire,h.dam]){ const pp=p&&horses.get(nm(p)); if(pp) pp.children.push(h.name); }
+    for(const p of [h.sire,h.dam]){
+      if(!p) continue;
+      const k=resolveKey(p,{before:+h.birth||0});
+      const pp=k&&horses.get(k);
+      if(pp) pp.children.push(h.key);
+    }
   }
   for(const h of horses.values())
-    h.children.sort((a,b)=>(horses.get(a).birth||'').localeCompare(horses.get(b).birth||''));
+    h.children.sort((a,b)=>((horses.get(a)||{}).birth||'').localeCompare((horses.get(b)||{}).birth||''));
 
   // 戦績
   const runs=[];
   for(const r of d.results){
-    const name=nm((r['馬名']||'').trim()); if(!name) continue;
+    const disp=nm((r['馬名']||'').trim()); if(!disp) continue;
+    // 同名の馬がいるときは、その年に走れたのがどちらかで決める
+    const year=+String(r['年月日']).slice(0,4);
+    const name=resolveKey(disp,{year:year, note:'出走 '+r['年月日']+' '+r['レース名']}) || disp;
     const jraw=(r['騎手']||'').trim();
     const jp=jraw?resolvePerson(jraw,JMAP):null;
     if(jp) noteMeta(jockeyMeta,jp);
-    runs.push({ name, date:r['年月日'], year:+String(r['年月日']).slice(0,4),
+    runs.push({ name, disp, date:r['年月日'], year,
       place:r['場所'], race:r['レース名'], grade:r['G'], surface:r['馬場'], cond:r['状態'],
       dist:+r['距離']||0, pop:r['人気'], rank:+r['着順']||0, time:r['タイム'],
       jockey:jp?jp.disp:'', jockeyGame:jp?jp.game:'', prize:+(r['賞金']||0) });
@@ -696,7 +759,9 @@ function build(raw){
   runs.sort((a,b)=>a.date.localeCompare(b.date));
   const byHorse=new Map();
   for(const r of runs){ if(!byHorse.has(r.name)) byHorse.set(r.name,[]); byHorse.get(r.name).push(r); }
-  for(const [n,rs] of byHorse){ const h=get(n); h.runs=rs; h.total=agg(rs); }
+  for(const [n,rs] of byHorse){
+    const h=horses.get(n) || horses_get(n,null);   // シートに無い馬名はそのまま作る
+    h.runs=rs; h.total=agg(rs); }
 
   // レース単位に集約 → 勝ち馬を確定し、着順別賞金率から1着賞金を逆算する
   const races=new Map();
@@ -767,7 +832,7 @@ function build(raw){
   const awards=computeAwards(horses,runs,years,rivals,crowns);
   return { horses, runs, byHorse, years, awards, rivals, races, jockeys, trainers,
            // データ点検では数値に直す前の文字列が要るので、読んだままの行も渡す
-           rows:d,
+           rows:d, dupNames:[...DUP], ambiguous,
            jockeyMeta, trainerMeta, crowns, raceMaster:d.raceMaster };
 }
 
@@ -945,17 +1010,28 @@ function computeAwards(horses,runs,years,rivals,crowns){
 
 /* ============ 描画ユーティリティ ============ */
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const hlink = n => DB.horses.has(nm(n))
-  ? '<a class="link" href="#/horse/'+encodeURIComponent(nm(n))+'">'+esc(n)+'</a>' : esc(n);
+/* 馬名から、その馬のページの鍵を引く。同名が複数いて絞れないときは null。
+   before を渡すと「その年より前に生まれた馬」に絞る（親をたどるとき） */
+function horseKey(n,before){
+  const k=nm((n||'').trim()); if(!k||!DB) return null;
+  if(DB.horses.has(k)) return k;
+  const cs=(DB.dupNames||[]).indexOf(k)>=0
+    ? [...DB.horses.values()].filter(h=>h.name===k) : [];
+  const fit=before? cs.filter(h=>!h.birth||+h.birth<before) : cs;
+  return fit.length===1 ? fit[0].key : null;
+}
+const hlink = n => { const k=horseKey(n);
+  return k ? '<a class="link" href="#/horse/'+encodeURIComponent(k)+'">'+esc(n)+'</a>' : esc(n); };
 const num = n => (n||0).toLocaleString('ja-JP');
 const recStr = a => a.n+'戦'+a.w+'勝'+(a.g1?'／G1 '+a.g1+'勝':'')+(a.jpn1?'／JpnⅠ '+a.jpn1+'勝':'');
-const hlinkPill = (n,suffix) => { const k=nm(n);
+const hlinkPill = (n,suffix) => { const k=horseKey(n);
   const label=esc(n)+(suffix?' <span class="dim">'+esc(suffix)+'</span>':'');
-  return DB.horses.has(k)
+  return k
     ? '<a href="#/horse/'+encodeURIComponent(k)+'">'+label+'</a>'
     : '<span class="p">'+label+'</span>'; };
 // 母父（母の父）。母が登録されていれば引ける
-const bmsOf = h => { const d=h.dam&&DB.horses.get(nm(h.dam)); return d&&d.sire ? d.sire : null; };
+const bmsOf = h => { const k=h.dam&&horseKey(h.dam,+h.birth||0);
+  const d=k&&DB.horses.get(k); return d&&d.sire ? d.sire : null; };
 // 産駒の集計
 function progenyStats(h){
   const kids=(h.children||[]).map(n=>DB.horses.get(n)).filter(Boolean);
@@ -1045,16 +1121,17 @@ function viewAwards(){
 
 /* ============ 画面: 馬別カルテ ============ */
 function ancestors(name,depth){
-  const h=DB.horses.get(nm(name||''));
+  const h0=horseKey(name); const h=h0&&DB.horses.get(h0);
   if(depth===0||!h) return {name:name||'',known:!!h};
   return {name:name||'',known:!!h,s:h.sire?ancestors(h.sire,depth-1):null,
                                    d:h.dam?ancestors(h.dam,depth-1):null};
 }
 function viewHorse(name){
-  const h=DB.horses.get(name);
+  // 鍵（馬名#ID）でも、ただの馬名でも開けるようにする
+  const h=DB.horses.get(name)||DB.horses.get(horseKey(name)||'');
   if(!h) return '<h1>該当なし</h1><div class="sub">「'+esc(name)+'」は登録されていません。</div>';
   const runs=h.runs||[], t=h.total||agg([]);
-  const aw=DB.awards.byHorse.get(name)||[];
+  const aw=DB.awards.byHorse.get(h.key)||[];
   const age=h.birth&&runs.length?null:null;
 
   let s='<div class="card"><div class="hero-h"><div class="name">'+esc(h.name)+'</div><div class="tags">'
@@ -1109,12 +1186,14 @@ function viewHorse(name){
   }
 
   // 近親（同じ母から生まれた馬）
-  const sibs=[...DB.horses.values()].filter(x=>x.name!==h.name&&h.dam&&x.dam&&nm(x.dam)===nm(h.dam));
+  const damKey=h.dam?horseKey(h.dam,+h.birth||0):null;
+  const sibs=[...DB.horses.values()].filter(x=>x.key!==h.key&&h.dam&&x.dam
+    &&(damKey?horseKey(x.dam,+x.birth||0)===damKey:nm(x.dam)===nm(h.dam)));
   if(sibs.length){
     s+='<div class="card"><h2>近親</h2>'
       +'<div class="lbl">母'+esc(h.dam)+'の仔 '+sibs.length+'頭</div><div class="rel">'
       +sibs.sort((a,b)=>(a.birth||'').localeCompare(b.birth||''))
-           .map(x=>'<a href="#/horse/'+encodeURIComponent(x.name)+'">'+esc(x.name)
+           .map(x=>'<a href="#/horse/'+encodeURIComponent(x.key)+'">'+esc(x.name)
              +(x.birth?' <span class="dim">'+x.birth+'</span>':'')+'</a>').join('')
       +'</div></div>';
   }
@@ -1236,7 +1315,7 @@ function viewHorses(){
       return a.name.localeCompare(b.name,'ja');
     });
     if(!list.length) return '<div class="none">該当する馬がいません。</div>';
-    return list.map(x=>'<a class="hcard" href="#/horse/'+encodeURIComponent(x.name)+'">'
+    return list.map(x=>'<a class="hcard" href="#/horse/'+encodeURIComponent(x.key)+'">'
       +'<div class="n">'+esc(x.name)+'</div>'
       +'<div class="m">'+[x.birth&&x.birth+'年',x.sex,x.status,x.base].filter(Boolean).map(esc).join(' ・ ')+'</div>'
       +'<div class="m">'+esc(x.sire||'?')+' × '+esc(x.dam||'?')+'</div>'
@@ -2330,11 +2409,13 @@ function horseOptions(names,cur,year){
   const y=+year || (DB&&DB.years.length?Math.max.apply(null,DB.years):0);
   const groups=new Map();
   for(const n of names){
-    const h=DB?DB.horses.get(nm(String(n).trim())):null;
+    const key=DB?horseKey(String(n).trim()):null;
+    const h=key?DB.horses.get(key):null;
     const age=(y&&h&&h.birth)?y-(+h.birth):null;
     const k=(age===null||isNaN(age)||age<0||age>40)?'?':age;
     if(!groups.has(k)) groups.set(k,[]);
-    groups.get(k).push({name:n, sex:(h&&h.sex)||'', base:(h&&h.base)||''});
+    groups.get(k).push({name:n, sex:(h&&h.sex)||'', base:(h&&h.base)||'',
+      dup:!!(h&&h.dupName), birth:(h&&h.birth)||''});
   }
   const keys=[...groups.keys()].sort((a,b)=> a==='?'?1 : b==='?'?-1 : a-b);
   let s='<option value="">選んでください</option>';
@@ -2343,7 +2424,8 @@ function horseOptions(names,cur,year){
     const head=(k==='?'?'生年不明':k+'歳')+'（'+list.length+'頭）';
     s+='<optgroup label="'+esc('──── '+head+' ────')+'">'
       +list.map(h=>{
-        const sub=[h.sex,h.base].filter(Boolean).join('・');
+        // 同名の馬がいる場合は生年も添えて、どちらか分かるようにする
+        const sub=[h.sex,h.base,(h.dup?h.birth+'年産':'')].filter(Boolean).join('・');
         return '<option value="'+esc(h.name)+'"'
           +(String(cur)===String(h.name)?' selected':'')
           +' class="'+(SEX_CLASS[h.sex]||'o-g')+'">'
@@ -2678,6 +2760,22 @@ function runChecks(){
   }
   add('生年','年として読めません。',yr);
 
+  // 同じ馬名が別の馬に使われている場合。生年と現役期間で見分けている
+  const dup=[];
+  for(const n of (DB.dupNames||[])){
+    const list=[...DB.horses.values()].filter(h=>h.name===n)
+      .sort((a,b)=>(a.birth||'').localeCompare(b.birth||''));
+    dup.push({where:n+'（'+list.length+'頭）',
+      detail:list.map(h=>(h.birth||'生年不明')+'年産 '+(h.sex||'')+' ID'+(h.id||'?')
+        +'／'+(h.status||'')+(h.runs&&h.runs.length?' '+h.runs.length+'走':' 出走なし')).join('　')});
+  }
+  add('同じ馬名の別馬','生年と現役期間から見分けています。誤りではありません。',dup);
+
+  // どちらの馬か決められなかった出走
+  const amb=(DB.ambiguous||[]).map(a=>({where:a.name, detail:a.note+'（候補'+a.n+'頭）'}));
+  add('どちらの馬か不明','同名の馬が複数いて、年からも絞り込めませんでした。'
+    +'この出走は馬名そのままで集計しています。',amb);
+
   return out;
 }
 
@@ -2831,15 +2929,17 @@ function inFate(){
     +'<div class="fscroll"><table class="ftbl"><thead><tr><th></th><th>馬名</th><th>性齢</th>'
     +'<th>所属</th><th>通算</th><th>今年</th><th>最終出走</th><th>獲得賞金</th><th>行き先</th></tr></thead><tbody>'
     +A.filter(fa).map(e=>{
-      const n=e.h.name, warn=e.age>=4&&e.w===0, on=!!IN.fate.sel[n];
-      return '<tr'+(warn?' class="warn"':'')+'><td><input type="checkbox" data-fa="'+esc(n)+'"'
+      // 選択は鍵（同名なら馬名#ID）で持つ。表示は馬名のまま
+      const k=e.h.key, warn=e.age>=4&&e.w===0, on=!!IN.fate.sel[k];
+      return '<tr'+(warn?' class="warn"':'')+'><td><input type="checkbox" data-fa="'+esc(k)+'"'
         +(on?' checked':'')+'></td>'
-        +'<td class="nm"><a class="link" href="#/horse/'+encodeURIComponent(n)+'">'+esc(n)+'</a></td>'
+        +'<td class="nm"><a class="link" href="#/horse/'+encodeURIComponent(k)+'">'+esc(e.h.name)+'</a>'
+        +(e.h.dupName?'<span class="dupmk">'+esc(e.h.birth)+'年産</span>':'')+'</td>'
         +'<td>'+esc(e.h.sex||'')+e.age+'</td><td class="dim">'+esc(e.h.base||'')+'</td>'
         +'<td>'+e.n+'戦'+e.w+'勝</td><td class="dim">'+e.yn+'戦'+e.yw+'勝</td>'
         +'<td class="dim">'+esc(e.last||'—')+'</td><td class="dim">'+num(e.prize)+'</td>'
-        +'<td><select class="mini" data-fd="'+esc(n)+'">'
-        +FATE_DEST.map(d=>opt(d,IN.fate.dest[n]||defaultDest(e.h.sex))).join('')+'</select></td></tr>';
+        +'<td><select class="mini" data-fd="'+esc(k)+'">'
+        +FATE_DEST.map(d=>opt(d,IN.fate.dest[k]||defaultDest(e.h.sex))).join('')+'</select></td></tr>';
     }).join('')
     +'</tbody></table></div>'
     +'<div id="fa_sum">'+fateSumA()+'</div>'
@@ -2863,10 +2963,11 @@ function inFate(){
     +'<div class="fscroll"><table class="ftbl"><thead><tr><th></th><th>馬名</th><th>区分</th>'
     +'<th>年齢</th><th>生年</th><th>産駒</th><th>現役引退年</th></tr></thead><tbody>'
     +B.filter(fb).map(e=>{
-      const n=e.h.name, warn=e.age>=14, on=!!IN.fate.bsel[n];
-      return '<tr'+(warn?' class="warn"':'')+'><td><input type="checkbox" data-fb2="'+esc(n)+'"'
+      const k=e.h.key, warn=e.age>=14, on=!!IN.fate.bsel[k];
+      return '<tr'+(warn?' class="warn"':'')+'><td><input type="checkbox" data-fb2="'+esc(k)+'"'
         +(on?' checked':'')+'></td>'
-        +'<td class="nm"><a class="link" href="#/horse/'+encodeURIComponent(n)+'">'+esc(n)+'</a></td>'
+        +'<td class="nm"><a class="link" href="#/horse/'+encodeURIComponent(k)+'">'+esc(e.h.name)+'</a>'
+        +(e.h.dupName?'<span class="dupmk">'+esc(e.h.birth)+'年産</span>':'')+'</td>'
         +'<td><span class="ftag '+(e.kind==='種牡馬'?'st':'br')+'">'+esc(e.kind)+'</span></td>'
         +'<td>'+(e.age===null?'—':e.age+'歳')+'</td><td class="dim">'+esc(e.h.birth||'—')+'</td>'
         +'<td>'+e.kids+'頭</td><td class="dim">'+esc(e.h.retireYear||'—')+'</td></tr>';
@@ -3096,22 +3197,27 @@ function inBindBody(){
     on('fa_go','click',e=>{
       const year=($('fa_year').value||'').trim();
       if(!year){ fateMsg('fa_msg','⚠️ 現役引退年を入れてください',false); return; }
-      const items=Object.keys(IN.fate.sel).filter(k=>IN.fate.sel[k])
-        .map(n=>({name:n, dest:IN.fate.dest[n]||defaultDest((DB.horses.get(n)||{}).sex)}));
+      const items=Object.keys(IN.fate.sel).filter(k=>IN.fate.sel[k]).map(k=>{
+        const h=DB.horses.get(k)||{};
+        // 同名の馬がいるので、名前だけでなくIDも送る
+        return {name:h.name||k, id:h.id||'', dest:IN.fate.dest[k]||defaultDest(h.sex)};
+      });
       if(!items.length) return;
       if(!confirm(items.length+'頭の去就を登録します（現役引退年 '+year+'）。よろしいですか。\n\n'
-        +items.map(x=>x.name+' → '+x.dest).join('\n'))) return;
+        +items.map(x=>x.name+(x.id?'（ID '+x.id+'）':'')+' → '+x.dest).join('\n'))) return;
       fbusy(e.target,'fa_msg',()=>api('retireHorses',{items:items,year:year}).then(j=>{
         IN.fate.sel={}; IN.fate.dest={}; return reload('fa_msg',j.message); }));
     });
     on('fb_go','click',e=>{
       const year=($('fb_year').value||'').trim();
       if(!year){ fateMsg('fb_msg','⚠️ 繁殖引退年を入れてください',false); return; }
-      const names=Object.keys(IN.fate.bsel).filter(k=>IN.fate.bsel[k]);
+      const picked=Object.keys(IN.fate.bsel).filter(k=>IN.fate.bsel[k])
+        .map(k=>{ const h=DB.horses.get(k)||{}; return {name:h.name||k, id:h.id||''}; });
+      const names=picked.map(x=>x.name);
       if(!names.length) return;
       if(!confirm(names.length+'頭を引退馬へ移します（繁殖引退年 '+year+'）。よろしいですか。\n\n'
         +names.join('\n'))) return;
-      fbusy(e.target,'fb_msg',()=>api('retireBreeding',{names:names,year:year}).then(j=>{
+      fbusy(e.target,'fb_msg',()=>api('retireBreeding',{names:names,items:picked,year:year}).then(j=>{
         IN.fate.bsel={}; return reload('fb_msg',j.message); }));
     });
   } else {
@@ -3603,7 +3709,7 @@ qi.addEventListener('input',()=>{
   const v=qi.value.trim(); if(!v||!DB){ sg.hidden=true; return; }
   const hit=[...DB.horses.values()].filter(h=>h.name.includes(v)).slice(0,12);
   sg.hidden=!hit.length;
-  sg.innerHTML=hit.map(h=>'<a href="#/horse/'+encodeURIComponent(h.name)+'">'+esc(h.name)
+  sg.innerHTML=hit.map(h=>'<a href="#/horse/'+encodeURIComponent(h.key)+'">'+esc(h.name)
     +'<small>'+[h.birth,h.status].filter(Boolean).join(' ')+'</small></a>').join('');
 });
 sg.addEventListener('click',()=>{ sg.hidden=true; qi.value=''; });
