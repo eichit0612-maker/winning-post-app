@@ -2746,8 +2746,10 @@ function runChecks(){
   add('賞金の計算','1着賞金と着順から出る金額と違います。',pz);
 
   // 結果にいるのに馬のシートにいない
+  // 同名の馬は鍵が「馬名#ID」になるので、鍵ではなく馬名の集合で照合する
+  const known=new Set([...DB.horses.values()].map(h=>h.name));
   const unknown=[...new Set(R.map(r=>nm((r['馬名']||'').trim())).filter(Boolean))]
-    .filter(n=>!DB.horses.has(n))
+    .filter(n=>!known.has(n))
     .map(n=>({where:n, detail:'レース結果にありますが、馬のシートに見当たりません'}));
   add('登録のない馬','馬名の打ち間違いか、登録もれです。',unknown);
 
